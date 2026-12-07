@@ -129,8 +129,14 @@ main { max-width: 67rem; margin: auto; padding: .5rem clamp(1rem, 4vw, 2rem) 3re
 .queue-details summary { min-height: 2.75rem; padding: .65rem 0; cursor: pointer; font-weight: 700; }
 .queue-details .queue { margin: 0 0 .5rem; }
 .queue-edit li { grid-template-columns: 2.75rem minmax(0, 1fr) auto; }
-.queue-edit li[data-turn-id] { outline: 1px dashed #adbaa1; outline-offset: -1px; }
+.queue-edit li[data-turn-id] { outline: 1px dashed #adbaa1; outline-offset: -1px; user-select: none; }
+@media (pointer: fine) {
+  .queue-edit li[data-turn-id] { cursor: grab; }
+  .queue-edit.is-dragging li[data-turn-id], .queue-edit.is-dragging .handle { cursor: grabbing; }
+}
+.queue-edit li.drag-source { opacity: .6; }
 .queue-edit li.drop-target { outline: 2px solid var(--green); background: #e6efda; }
+.queue-edit li.drop-invalid { outline: 2px solid #a85042; background: #f8e0e7; }
 .handle {
   display: grid;
   place-items: center;
@@ -148,6 +154,8 @@ main { max-width: 67rem; margin: auto; padding: .5rem clamp(1rem, 4vw, 2rem) 3re
 .handle[aria-pressed="true"] { background: var(--green); color: var(--paper); }
 .handle:active { cursor: grabbing; }
 .swap-help { margin-top: .75rem; }
+.draft-message { color: #86392d; }
+.draft-message:not(:empty) { margin: .5rem 0; }
 .round-inputs {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));

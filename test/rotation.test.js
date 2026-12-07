@@ -71,6 +71,36 @@ test("an administrator can reorder twelve slots and edit each person's rounds", 
   assert.deepEqual(edited.slots.filter(slot => slot.id === "b").map(slot => slot.round), [5, 6, 7]);
 });
 
+test("only an administrator can rebuild an irregular schedule by round and default order", () => {
+  const order = ["d", "c", "b", "a"];
+  const source = {
+    revision: 4, order, slots: [
+      { id: "a", round: 10 }, { id: "b", round: 6 }, { id: "a", round: 8 }, { id: "b", round: 6 },
+      { id: "a", round: 9 }, { id: "a", round: 11 }, { id: "removed", round: 2 }, { id: "d", round: 5 },
+      { id: "d", round: 7 }
+    ]
+  };
+  assert.throws(() => act(source, "reorder", resident("b")), { status: 403 });
+  assert.throws(() => act(source, "reorder", admin, { revision: 3 }), { status: 409 });
+  const preview = publicRotation(source, "a", true);
+  assert.equal(preview.needsRepair, true);
+  const { rotation, event } = act(source, "reorder", admin);
+  assert.deepEqual(rotation.slots, [
+    { id: "d", round: 5 }, { id: "c", round: 5 },
+    { id: "c", round: 6 }, { id: "b", round: 6 },
+    { id: "d", round: 7 }, { id: "c", round: 7 }, { id: "b", round: 7 },
+    { id: "d", round: 8 }, { id: "b", round: 8 }, { id: "a", round: 8 },
+    { id: "a", round: 9 }, { id: "a", round: 10 }
+  ]);
+  assert.deepEqual(rotation.slots, [...preview.turns, ...preview.later]);
+  assert.equal(publicRotation(rotation, "a", true).needsRepair, undefined);
+  assert.equal(rotation.revision, 5);
+  assert.deepEqual(event, { duty: "trash", type: "edit", reordered: true, actor: "a", round: 5 });
+  assert.deepEqual(act(rotation, "reorder", admin).rotation.slots, rotation.slots);
+  assert.deepEqual(act({ revision: 0, order, slots: [] }, "reorder", admin).rotation.slots,
+    newRotation(order).slots);
+});
+
 test("legacy rounds, skipped turns and completed future rounds migrate to ordered slots", () => {
   const source = { round: 5, revision: 26, order: people, queue: ["b", "c", "d"],
     credits: { a: 1 }, futureCompleted: { b: [6] } };

@@ -45,7 +45,7 @@ function legacySlots(source) {
 }
 
 export function scheduledSlots(rotation) {
-  return rotation.slots ?? legacySlots(rotation);
+  return rotation.slots ?? (Array.isArray(rotation.queue) ? legacySlots(rotation) : []);
 }
 
 export function scheduledRotation(source) {
@@ -61,6 +61,34 @@ export function startingRounds(slots) {
     if (!rounds.has(slot.id)) rounds.set(slot.id, slot.round);
   }
   return Object.fromEntries(rounds);
+}
+
+const validSlotRound = round => Number.isSafeInteger(round) && round > 0;
+
+function hasFullSchedule(slots, order) {
+  if (!Array.isArray(slots) || slots.length !== order.length * roundsAhead) return false;
+  return order.every(id => {
+    const turns = slots.filter(slot => slot?.id === id);
+    return turns.length === roundsAhead && turns.every(({ round }, i) =>
+      validSlotRound(round) && (i === 0 || turns[i - 1].round < round));
+  });
+}
+
+function rebuildSchedule(slots, order) {
+  const usable = Array.isArray(slots)
+    ? slots.filter(slot => order.includes(slot?.id) && validSlotRound(slot.round)) : [];
+  const firstRound = usable.reduce((round, slot) => Math.min(round, slot.round), usable[0]?.round ?? 1);
+  return order.flatMap(id => {
+    const rounds = [...new Set(usable.filter(slot => slot.id === id).map(slot => slot.round))]
+      .sort((a, b) => a - b).slice(0, roundsAhead);
+    // Keep known gaps in pending rounds, such as a turn already completed early.
+    while (rounds.length < roundsAhead) {
+      const round = rounds.length ? rounds.at(-1) + 1 : firstRound;
+      if (!validSlotRound(round)) throw new AppError(400, "輪次超出可設定範圍。");
+      rounds.push(round);
+    }
+    return rounds.map(round => ({ id, round }));
+  }).sort((a, b) => a.round - b.round || order.indexOf(a.id) - order.indexOf(b.id));
 }
 
 function numberSlots(slots, rounds) {
@@ -82,7 +110,9 @@ function preserveRounds(slots, previous) {
 }
 
 export function publicRotation(rotation, residentId, admin) {
-  const slots = scheduledSlots(rotation);
+  const stored = scheduledSlots(rotation);
+  const needsRepair = !hasFullSchedule(stored, rotation.order);
+  const slots = needsRepair ? rebuildSchedule(stored, rotation.order) : stored;
   const first = slots[0];
   const visible = rotation.order.length;
   return {
@@ -92,6 +122,7 @@ export function publicRotation(rotation, residentId, admin) {
     next: slots[1]?.id ?? first.id,
     turns: slots.slice(0, visible),
     later: slots.slice(visible),
+    ...(needsRepair && { needsRepair }),
     credits: rotation.credits?.[residentId] ?? 0,
     ...(admin && { order: rotation.order })
   };
@@ -105,6 +136,17 @@ export function updateRotation(source, command, actor, residentIds) {
   const rotation = structuredClone(scheduledRotation(source));
   rotation.revision += 1;
   const { slots } = rotation;
+  if (command.type === "reorder") {
+    if (!actor.admin) throw new AppError(403, "只有管理員可以重新排序班表。");
+    rotation.slots = rebuildSchedule(slots, rotation.order);
+    return {
+      rotation,
+      event: { type: "edit", reordered: true, duty: command.duty, round: rotation.slots[0].round, actor: actor.id }
+    };
+  }
+  if (!hasFullSchedule(slots, rotation.order)) {
+    throw new AppError(409, "請由管理員先重新排序班表。");
+  }
   const event = { type: command.type, duty: command.duty, round: slots[0].round, actor: actor.id };
 
   switch (command.type) {

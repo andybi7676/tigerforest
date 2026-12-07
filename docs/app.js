@@ -1,5 +1,5 @@
 import { config } from "./config.js";
-import { AppError, duties, startingRounds } from "./rotation.js?v=2";
+import { AppError, duties, startingRounds } from "./rotation.js?v=3";
 
 const panel = document.querySelector("#panel");
 const account = document.querySelector("#account");
@@ -14,7 +14,7 @@ const dateOnly = new Intl.DateTimeFormat("en-CA", { timeZone: zone, dateStyle: "
 const monthDay = new Intl.DateTimeFormat("zh-TW", { timeZone: "UTC", month: "numeric", day: "numeric" });
 const escapes = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
 let session, dashboard, busy = false, sessionVersion = 0, editorContext, loginIssue = "";
-let swapDraft, dragging, ignoreDragClickUntil = 0;
+let swapDraft, dragging, dragFrame = 0, ignoreDragClickUntil = 0;
 
 function text(value) {
   return String(value ?? "").replace(/[&<>"']/g, character => escapes[character]);
@@ -65,7 +65,7 @@ function clearDashboard() {
   dashboard = undefined;
   editorContext = undefined;
   swapDraft = undefined;
-  dragging = undefined;
+  stopDrag();
   if (editor.open) editor.close();
   form.replaceChildren();
   updateMessage();
@@ -86,7 +86,7 @@ async function rejectSession(status) {
 function renderTurn(turn, index, draft, tones) {
   const current = index === 0;
   const selected = draft && [draft.first, draft.second].includes(turn.position);
-  return `<li ${current ? 'data-current="true"' : ""} ${draft ? `data-turn-id="${turn.position}" data-person="${text(turn.id)}"` : ""}>
+  return `<li ${current ? 'data-current="true"' : ""} ${draft ? `data-turn-id="${turn.position}" data-turn-round="${turn.round}"` : ""}>
     ${draft
       ? `<button class="handle" type="button" data-action="choose-slot" data-slot="${turn.position}"
           aria-label="拖曳或選擇 ${resident(turn.id)}" aria-pressed="${selected}"><span aria-hidden="true">⠿</span></button>`
@@ -142,6 +142,8 @@ function renderCard(key, duty) {
     ${draft ? `<p class="swap-help subtle">${editing
       ? "拖曳左側把手調整 12 個班次，或依序點選起點和目的地。"
       : "拖曳左側把手，或依序點選同一輪的兩個班次。"}</p>` : ""}
+    ${draft ? '<p class="draft-message" role="status"></p>' : ""}
+    ${rotation.needsRepair ? '<p class="draft-message">班表需要重新排序。以下是建議班表，請由管理員儲存。</p>' : ""}
     ${editing ? `<fieldset class="round-inputs"><legend>每位室友的下一班輪次</legend>
       ${Object.entries(draft.rounds).map(([id, round]) => `<label>${resident(id)}
         <input type="number" min="1" max="${Number.MAX_SAFE_INTEGER - 3}" step="1" required
@@ -162,14 +164,15 @@ function renderCard(key, duty) {
           ${editing ? "儲存班表" : "確認交換"}
         </button>
       </div>
-    </div>` : `<button class="button primary complete" type="button" data-action="complete"
+    </div>` : `${rotation.needsRepair ? "" : `<button class="button primary complete" type="button" data-action="complete"
       aria-label="${duty.name}，${mine ? duty.complete : duty.early}">
       ${mine ? duty.complete : duty.early}
-    </button>
-    ${editableSwap || dashboard.person.admin ? `<div class="card-actions">
-      ${editableSwap ? '<button class="button secondary" type="button" data-action="swap">交換順序</button>' : ""}
-      ${dashboard.person.admin ? '<button class="button ghost" type="button" data-action="order">預設順序</button>' : ""}
-      ${dashboard.person.admin ? `<button class="button ghost" type="button" data-action="edit" aria-label="編輯${duty.name}班表">編輯班表</button>` : ""}
+    </button>`}
+    ${(editableSwap && !rotation.needsRepair) || dashboard.person.admin ? `<div class="card-actions">
+      ${editableSwap && !rotation.needsRepair ? '<button class="button secondary" type="button" data-action="swap">交換順序</button>' : ""}
+      ${dashboard.person.admin && !rotation.needsRepair ? `<button class="button ghost" type="button" data-action="order">預設順序</button>
+        <button class="button ghost" type="button" data-action="edit" aria-label="編輯${duty.name}班表">編輯班表</button>` : ""}
+      ${dashboard.person.admin ? '<button class="button ghost" type="button" data-action="reorder">重新排序</button>' : ""}
     </div>` : ""}`}
   </article>`;
 }
@@ -187,6 +190,9 @@ function describe(event) {
   if (event.type === "order") {
     const order = ids => ids.map(resident).join("、");
     return `${who}調整了${name}的預設順序。<small>原順序 ${order(event.before)}<br>新順序 ${order(event.after)}</small>`;
+  }
+  if (event.type === "edit" && event.reordered) {
+    return `${who}依輪次和預設順序重新排列了${name}的班表。`;
   }
   if (event.type === "reset" || event.type === "edit") {
     return `${who}調整了${name}班表。`;
@@ -218,6 +224,7 @@ function renderEvent(event) {
 }
 
 function render() {
+  stopDrag();
   panel.setAttribute("aria-busy", String(busy));
   account.innerHTML = `<span class="account-name">${resident(dashboard.person.id)}${dashboard.person.admin ? " · 管理員" : ""}</span>
     <button class="button ghost" type="button" data-action="sign-out">登出</button>`;
@@ -289,6 +296,7 @@ async function load({ command, cursor } = {}, trigger) {
         swap: "已交換本輪順序。",
         order: "已儲存，從下一輪生效。",
         edit: "已更新班表。",
+        reorder: "已重新排序並儲存全部 12 個班次。",
         clear: "已清空操作與寄信紀錄，班表已保留。"
       };
       updateMessage(messages[command.type]);
@@ -340,20 +348,23 @@ function options(ids, selected) {
 
 function openEditor(type, duty) {
   const clear = type === "clear";
+  const reorder = type === "reorder";
   const rotation = dashboard.rotations[duty];
   editorContext = clear
     ? { type, revisions: Object.fromEntries(Object.entries(dashboard.rotations).map(([key, row]) => [key, row.revision])) }
     : { type, duty, revision: rotation.revision };
-  const title = clear ? "清空所有紀錄" : `預設順序 · ${duties[duty].name}`;
+  const title = clear ? "清空所有紀錄" : `${reorder ? "重新排序" : "預設順序"} · ${duties[duty].name}`;
   const controls = clear
     ? '<p>永久清空垃圾、清潔的操作紀錄和寄信紀錄。目前的輪次及 12 個班次的順序會保留。</p>'
+    : reorder
+    ? '<p>依輪次和預設順序整理這張班表，補齊缺少的班次，移除重複及多餘的班次。會更新全部 12 個班次。</p>'
     : `<p class="subtle">將後面班次依預設順序排列。</p>${rotation.order.map((id, index) => `
       <label>第 ${index + 1} 位<select name="order">${options(rotation.order, id)}</select></label>`).join("")}`;
-  const confirm = clear ? "永久清空紀錄" : "確認";
+  const confirm = clear ? "永久清空紀錄" : reorder ? "確認重新排序" : "確認";
   form.innerHTML = `<h2 id="editor-title">${title}</h2>${controls}
     <p class="subtle" role="alert" hidden></p><div class="form-actions">
       <button class="button secondary" type="button" data-action="close-editor">取消</button>
-      <button class="button ${type === "order" ? "primary" : "danger"}" type="submit">${confirm}</button>
+      <button class="button ${clear ? "danger" : "primary"}" type="submit">${confirm}</button>
     </div>`;
   editor.showModal();
 }
@@ -408,7 +419,7 @@ function changePosition(first, second) {
   const rotation = dashboard.rotations[duty];
   const slots = [...rotation.turns, ...rotation.later];
   if (slots[first].round !== slots[second].round) {
-    updateMessage("請選擇同一輪的兩個班次。", undefined, true);
+    panel.querySelector(".draft-message[role=status]").textContent = "交換順序限同一輪的班次。";
     return;
   }
   Object.assign(swapDraft, { first, second });
@@ -425,41 +436,89 @@ panel.addEventListener("input", event => {
   for (const row of target.closest(".card").querySelectorAll("[data-turn-id]")) {
     const turn = turns.find(item => item.position === Number(row.dataset.turnId));
     const label = row.querySelector(".round-tag");
+    row.dataset.turnRound = turn.round;
     label.textContent = `第 ${turn.round} 輪`;
     label.dataset.tone = tones.get(turn.round);
   }
 });
 
 panel.addEventListener("pointerdown", event => {
-  const handle = event.target.closest(".handle");
-  if (!handle || !swapDraft || busy || event.button !== 0 || dragging) return;
+  const handle = event.target.closest(".handle")
+    ?? (event.pointerType === "mouse" && event.target.closest("[data-turn-id]")?.querySelector(".handle"));
+  if (!handle || !swapDraft || busy || !event.isPrimary || event.button !== 0 || dragging) return;
   dragging = {
     pointer: event.pointerId, id: Number(handle.dataset.slot), x: event.clientX, y: event.clientY,
-    list: handle.closest(".queue"), moved: false
+    row: handle.closest("[data-turn-id]"), list: handle.closest(".queue")
   };
-  handle.setPointerCapture(event.pointerId);
 });
 
-function dragTarget(event) {
-  const row = document.elementFromPoint(event.clientX, event.clientY)?.closest("[data-turn-id]");
+panel.addEventListener("dragstart", event => {
+  if (event.target.closest(".queue-edit")) event.preventDefault();
+});
+
+function dragTarget(x, y) {
+  const row = document.elementFromPoint(x, y)?.closest("[data-turn-id]");
   return dragging.list.contains(row) ? row : null;
 }
 
-panel.addEventListener("pointermove", event => {
+function markDropTarget() {
+  const row = dragTarget(dragging.x, dragging.y);
+  const target = row === dragging.row ? null : row;
+  if (target === dragging.target) return;
+  dragging.target?.classList.remove("drop-target", "drop-invalid");
+  if (target) {
+    const valid = swapDraft.kind === "edit" || target.dataset.turnRound === dragging.row.dataset.turnRound;
+    target.classList.add(valid ? "drop-target" : "drop-invalid");
+  }
+  dragging.target = target;
+}
+
+function scrollWhileDragging() {
+  const { list, x, y } = dragging;
+  const bounds = list.getBoundingClientRect();
+  const edge = Math.min(72, window.innerHeight / 4);
+  if (x >= bounds.left && x <= bounds.right) {
+    if (y < edge && bounds.top < 0) window.scrollBy(0, -Math.min(18, (edge - y) / 3));
+    if (y > window.innerHeight - edge && bounds.bottom > window.innerHeight) {
+      window.scrollBy(0, Math.min(18, (y - window.innerHeight + edge) / 3));
+    }
+  }
+  markDropTarget();
+  dragFrame = requestAnimationFrame(scrollWhileDragging);
+}
+
+window.addEventListener("pointermove", event => {
   if (event.pointerId !== dragging?.pointer) return;
-  if (!dragging.moved && Math.hypot(event.clientX - dragging.x, event.clientY - dragging.y) < 7) return;
-  dragging.moved = true;
-  const target = dragTarget(event);
-  dragging.list.querySelector(".drop-target")?.classList.remove("drop-target");
-  if (target && Number(target.dataset.turnId) !== dragging.id) target.classList.add("drop-target");
+  if (!dragFrame) {
+    if (Math.hypot(event.clientX - dragging.x, event.clientY - dragging.y) < 5) return;
+    panel.setPointerCapture(event.pointerId);
+    dragging.row.classList.add("drag-source");
+    dragging.list.classList.add("is-dragging");
+    dragFrame = requestAnimationFrame(scrollWhileDragging);
+  }
+  dragging.x = event.clientX;
+  dragging.y = event.clientY;
+  markDropTarget();
 });
+
+function stopDrag() {
+  if (!dragging) return;
+  cancelAnimationFrame(dragFrame);
+  dragFrame = 0;
+  dragging.row.classList.remove("drag-source");
+  dragging.list.classList.remove("is-dragging");
+  dragging.target?.classList.remove("drop-target", "drop-invalid");
+  if (panel.hasPointerCapture(dragging.pointer)) panel.releasePointerCapture(dragging.pointer);
+  dragging = undefined;
+}
 
 function finishDrag(event) {
   if (event.pointerId !== dragging?.pointer) return;
-  const target = event.type === "pointerup" ? dragTarget(event) : null;
-  const { id, moved, list } = dragging;
-  dragging = undefined;
-  list.querySelector(".drop-target")?.classList.remove("drop-target");
+  if (event.type === "lostpointercapture" && event.target !== panel) return;
+  const target = event.type === "pointerup" ? dragTarget(event.clientX, event.clientY) : null;
+  const { id } = dragging;
+  const moved = Boolean(dragFrame);
+  stopDrag();
   if (!moved) return;
   ignoreDragClickUntil = performance.now() + 300;
   if (target && swapDraft && !busy) {
@@ -467,8 +526,10 @@ function finishDrag(event) {
   }
 }
 
-panel.addEventListener("pointerup", finishDrag);
-panel.addEventListener("pointercancel", finishDrag);
+window.addEventListener("pointerup", finishDrag);
+window.addEventListener("pointercancel", finishDrag);
+panel.addEventListener("lostpointercapture", finishDrag);
+window.addEventListener("blur", stopDrag);
 
 document.addEventListener("click", async event => {
   const button = event.target.closest("button[data-action]");
@@ -550,6 +611,7 @@ document.addEventListener("click", async event => {
       break;
     }
     case "order":
+    case "reorder":
     case "clear":
       if (!busy) openEditor(action, duty);
       break;
