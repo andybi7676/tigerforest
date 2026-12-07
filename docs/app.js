@@ -136,9 +136,22 @@ function renderCard(key, duty) {
   const hasPair = draft?.second !== undefined;
   const editableSwap = all.some((turn, index) => all.slice(index + 1).some(next => next.round === turn.round));
   return `<article class="card" data-duty="${key}" aria-labelledby="${key}-title">
-    <div class="card-head">
+    <header class="card-head">
       <h2 id="${key}-title"><span class="duty-icon" aria-hidden="true">${duty.icon}</span>${duty.name}</h2>
-    </div>
+      ${draft ? `
+        ${hasPair ? '<label class="swap-consent"><input type="checkbox" name="agreed">已取得雙方同意</label>' : ""}
+        <button class="button secondary" type="button" data-action="cancel-swap">取消</button>
+        <button class="button primary" type="button" data-action="save-swap" ${editing || hasPair ? "" : "disabled"}>
+          ${editing ? "儲存班表" : "確認交換"}
+        </button>` : `
+        ${rotation.needsRepair ? "" : `<button class="button primary" type="button" data-action="complete"
+          aria-label="${duty.name}，${mine ? duty.complete : duty.early}">${mine ? duty.complete : duty.early}</button>`}
+        ${editableSwap && !rotation.needsRepair ? '<button class="button secondary" type="button" data-action="swap">交換順序</button>' : ""}
+        ${dashboard.person.admin && !rotation.needsRepair ? `
+          <button class="button ghost" type="button" data-action="order">預設順序</button>
+          <button class="button ghost" type="button" data-action="edit" aria-label="編輯${duty.name}班表">編輯班表</button>` : ""}
+        ${dashboard.person.admin ? '<button class="button ghost" type="button" data-action="reorder">重新排序</button>' : ""}`}
+    </header>
     ${draft ? `<p class="swap-help subtle">${editing
       ? "拖曳左側把手調整 12 個班次，或依序點選起點和目的地。"
       : "拖曳左側把手，或依序點選同一輪的兩個班次。"}</p>` : ""}
@@ -156,24 +169,6 @@ function renderCard(key, duty) {
       <summary>展開後面 ${later.length} 個班次</summary>
       <ol class="queue" start="${visible + 1}">${later.map((turn, index) => renderTurn(turn, visible + index, null, tones)).join("")}</ol>
     </details>` : ""}
-    ${draft ? `<div class="swap-controls">
-      ${hasPair ? '<label class="swap-consent"><input type="checkbox" name="agreed">已取得雙方同意</label>' : ""}
-      <div class="card-actions">
-        <button class="button secondary" type="button" data-action="cancel-swap">取消</button>
-        <button class="button primary" type="button" data-action="save-swap" ${editing || hasPair ? "" : "disabled"}>
-          ${editing ? "儲存班表" : "確認交換"}
-        </button>
-      </div>
-    </div>` : `${rotation.needsRepair ? "" : `<button class="button primary complete" type="button" data-action="complete"
-      aria-label="${duty.name}，${mine ? duty.complete : duty.early}">
-      ${mine ? duty.complete : duty.early}
-    </button>`}
-    ${(editableSwap && !rotation.needsRepair) || dashboard.person.admin ? `<div class="card-actions">
-      ${editableSwap && !rotation.needsRepair ? '<button class="button secondary" type="button" data-action="swap">交換順序</button>' : ""}
-      ${dashboard.person.admin && !rotation.needsRepair ? `<button class="button ghost" type="button" data-action="order">預設順序</button>
-        <button class="button ghost" type="button" data-action="edit" aria-label="編輯${duty.name}班表">編輯班表</button>` : ""}
-      ${dashboard.person.admin ? '<button class="button ghost" type="button" data-action="reorder">重新排序</button>' : ""}
-    </div>` : ""}`}
   </article>`;
 }
 
@@ -390,8 +385,9 @@ function redrawDraft(focusPosition) {
   updateMessage();
   render();
   const card = panel.querySelector(`[data-duty="${swapDraft.duty}"]`);
-  (card.querySelector(swapDraft.second !== undefined ? ".swap-consent input" : `[data-slot="${focusPosition ?? ""}"]`)
-    ?? card.querySelector(".handle"))?.focus({ preventScroll: true });
+  const consent = card.querySelector(".swap-consent input");
+  const focus = consent ?? card.querySelector(`[data-slot="${focusPosition ?? ""}"]`) ?? card.querySelector(".handle");
+  focus?.focus({ preventScroll: !consent });
 }
 
 function beginDraft(duty, kind) {

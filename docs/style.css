@@ -90,8 +90,10 @@ main { max-width: 67rem; margin: auto; padding: .5rem clamp(1rem, 4vw, 2rem) 3re
   border: 1px solid var(--line);
   background: var(--paper);
 }
-.card-head, .history-head, .card-actions { display: flex; align-items: center; gap: .7rem; }
-.card-head { justify-content: space-between; }
+.card-head, .history-head { display: flex; align-items: center; flex-wrap: wrap; }
+.card-head { justify-content: flex-end; gap: .35rem .45rem; }
+.card-head > h2 { margin-inline-end: auto; }
+.card-head > * { white-space: nowrap; }
 .card h2, .history h2 { font-size: clamp(1.1rem, 3vw, 1.35rem); }
 .card h2 { display: flex; align-items: center; gap: .45rem; }
 .duty-icon { background: var(--green-light); border-radius: .75rem; padding: .4rem .45rem; }
@@ -179,7 +181,6 @@ main { max-width: 67rem; margin: auto; padding: .5rem clamp(1rem, 4vw, 2rem) 3re
 .swap-consent { display: flex; align-items: center; gap: .5rem; min-height: 2.75rem; }
 .swap-consent input { accent-color: var(--green); width: 1.15rem; height: 1.15rem; }
 .queue-name, .history-list div, .account-name { overflow-wrap: anywhere; }
-.card-actions { flex-wrap: wrap; margin-top: .6rem; }
 .button {
   display: inline-flex;
   align-items: center;
@@ -198,7 +199,6 @@ main { max-width: 67rem; margin: auto; padding: .5rem clamp(1rem, 4vw, 2rem) 3re
 }
 .primary { background: var(--green); color: #fffef5; }
 .primary:hover { background: #204733; }
-.complete { width: 100%; }
 .secondary { background: var(--paper); border-color: #cad5c4; }
 .secondary:hover, .ghost:hover { background: #eaf0e2; }
 .ghost { color: #375c43; }
@@ -206,7 +206,7 @@ main { max-width: 67rem; margin: auto; padding: .5rem clamp(1rem, 4vw, 2rem) 3re
 .danger { background: #852f24; color: #fffaf1; }
 .danger:hover { background: #67221b; }
 .history { margin-top: 1rem; }
-.history-head { justify-content: space-between; flex-wrap: wrap; }
+.history-head { justify-content: space-between; gap: .7rem; }
 .history-actions { display: flex; flex-wrap: wrap; gap: .25rem; }
 .history-list { list-style: none; padding: 0; margin: .75rem 0 0; }
 .history-list li {
