@@ -1,0 +1,14 @@
+{
+  "name": "tigerforest",
+  "private": true,
+  "type": "module",
+  "engines": { "node": "22.x" },
+  "scripts": {
+    "check": "node test/rotation.test.js",
+    "preview": "python3 -m http.server 8080 --directory docs"
+  },
+  "dependencies": {
+    "jose": "^6.2.0",
+    "mongodb": "^6.21.0"
+  }
+}

@@ -1,0 +1,7 @@
+/local/
+/.env*
+/docs/*
+!/docs/rotation.js
+/mailer/
+/test/
+/layout-preview.html

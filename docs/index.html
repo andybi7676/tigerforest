@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f6f4e8">
+  <meta name="description" content="Tiger Forest 合租處的垃圾與清潔輪值板">
+  <title>Tiger Forest</title>
+  <link rel="stylesheet" href="./style.css">
+  <script type="module" src="./app.js"></script>
+</head>
+<body>
+  <a class="skip-link" href="#content">跳到主要內容</a>
+  <header class="topbar">
+    <a class="brand" href="./" aria-label="Tiger Forest 首頁">
+      <span class="brand-icon" aria-hidden="true">🐯</span>
+      <span>Tiger Forest</span>
+    </a>
+    <span id="account"></span>
+  </header>
+  <main id="content">
+    <section id="panel" aria-busy="true">
+      <div class="login"><p>正在開啟輪值板…</p></div>
+    </section>
+    <div class="feedback" id="feedback" hidden>
+      <p id="message" role="status"></p>
+      <button class="button secondary" id="retry" type="button" hidden>重試</button>
+    </div>
+  </main>
+  <dialog id="editor" aria-labelledby="editor-title">
+    <form id="editor-form"></form>
+  </dialog>
+  <noscript><p>請啟用 JavaScript 以使用 Tiger Forest。</p></noscript>
+</body>
+</html>
