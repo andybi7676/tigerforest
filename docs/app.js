@@ -1,5 +1,5 @@
 import { config } from "./config.js";
-import { AppError, duties } from "./rotation.js";
+import { AppError, duties, startingRounds } from "./rotation.js?v=2";
 
 const panel = document.querySelector("#panel");
 const account = document.querySelector("#account");
@@ -14,6 +14,7 @@ const dateOnly = new Intl.DateTimeFormat("en-CA", { timeZone: zone, dateStyle: "
 const monthDay = new Intl.DateTimeFormat("zh-TW", { timeZone: "UTC", month: "numeric", day: "numeric" });
 const escapes = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
 let session, dashboard, busy = false, sessionVersion = 0, editorContext, loginIssue = "";
+let swapDraft, dragging, ignoreDragClickUntil = 0;
 
 function text(value) {
   return String(value ?? "").replace(/[&<>"']/g, character => escapes[character]);
@@ -63,6 +64,8 @@ function showLogin(status = "", canSignIn = true) {
 function clearDashboard() {
   dashboard = undefined;
   editorContext = undefined;
+  swapDraft = undefined;
+  dragging = undefined;
   if (editor.open) editor.close();
   form.replaceChildren();
   updateMessage();
@@ -80,61 +83,138 @@ async function rejectSession(status) {
   }
 }
 
+function renderTurn(turn, index, draft, tones) {
+  const current = index === 0;
+  const selected = draft && [draft.first, draft.second].includes(turn.position);
+  return `<li ${current ? 'data-current="true"' : ""} ${draft ? `data-turn-id="${turn.position}" data-person="${text(turn.id)}"` : ""}>
+    ${draft
+      ? `<button class="handle" type="button" data-action="choose-slot" data-slot="${turn.position}"
+          aria-label="拖曳或選擇 ${resident(turn.id)}" aria-pressed="${selected}"><span aria-hidden="true">⠿</span></button>`
+      : `<span class="position">${index + 1}</span>`}
+    <div class="queue-name">${resident(turn.id)}
+      ${current ? `<small>${turn.id === dashboard.person.id && !draft ? "輪到你" : "目前值日"}</small>` : ""}
+    </div>
+    <span class="round-tag" data-tone="${tones.get(turn.round)}">第 ${turn.round} 輪</span>
+  </li>`;
+}
+
+function roundsTone(turns) {
+  return new Map([...new Set(turns.map(turn => turn.round))]
+    .sort((a, b) => a - b).map((round, index) => [round, index % 7]));
+}
+
+function listTurns(rotation, draft) {
+  const slots = [...rotation.turns, ...rotation.later].map((turn, position) => ({ ...turn, position }));
+  if (draft?.kind === "edit") {
+    const next = startingRounds(slots);
+    for (const [id, value] of Object.entries(draft.rounds)) {
+      if (validRound(value)) next[id] = Number(value);
+    }
+    return draft.positions.map(position => {
+      const slot = slots[position];
+      return { ...slot, round: next[slot.id]++ };
+    });
+  }
+  if (draft?.second !== undefined) [slots[draft.first], slots[draft.second]] = [slots[draft.second], slots[draft.first]];
+  return slots;
+}
+
+const validRound = value => Number.isSafeInteger(Number(value))
+  && Number(value) >= 1 && Number(value) <= Number.MAX_SAFE_INTEGER - 3;
+
 function renderCard(key, duty) {
   const rotation = dashboard.rotations[key];
-  const current = rotation.queue[0];
+  const current = rotation.turns[0].id;
   const mine = current === dashboard.person.id;
+  const draft = swapDraft?.duty === key ? swapDraft : undefined;
+  const all = listTurns(rotation, draft);
+  const visible = rotation.turns.length;
+  const turns = draft ? all : all.slice(0, visible);
+  const later = draft ? [] : all.slice(visible);
+  const tones = roundsTone(all);
+  const editing = draft?.kind === "edit";
+  const hasPair = draft?.second !== undefined;
+  const editableSwap = all.some((turn, index) => all.slice(index + 1).some(next => next.round === turn.round));
   return `<article class="card" data-duty="${key}" aria-labelledby="${key}-title">
     <div class="card-head">
       <h2 id="${key}-title"><span class="duty-icon" aria-hidden="true">${duty.icon}</span>${duty.name}</h2>
-      <p class="round">第 ${rotation.round} 輪</p>
     </div>
-    <ol class="queue" aria-label="${duty.name}目前順序">
-      ${rotation.queue.map((id, index) => `<li>
-        <span class="position">${index + 1}</span>
-        <span class="queue-name">${resident(id)}</span>
-        ${index < 2 ? `<small>${index === 0 ? (mine ? "輪到你" : "目前值日") : "下一位"}</small>` : ""}
-      </li>`).join("")}
-      ${rotation.queue.length === 1 ? `<li class="queue-next">
-        <span class="position" aria-hidden="true">↳</span><span class="queue-name">${resident(rotation.next)}</span>
-        <small>下一輪首位</small>
-      </li>` : ""}
+    ${draft ? `<p class="swap-help subtle">${editing
+      ? "拖曳左側把手調整 12 個班次，或依序點選起點和目的地。"
+      : "拖曳左側把手，或依序點選同一輪的兩個班次。"}</p>` : ""}
+    ${editing ? `<fieldset class="round-inputs"><legend>每位室友的下一班輪次</legend>
+      ${Object.entries(draft.rounds).map(([id, round]) => `<label>${resident(id)}
+        <input type="number" min="1" max="${Number.MAX_SAFE_INTEGER - 3}" step="1" required
+          value="${text(round)}" data-round-for="${text(id)}"></label>`).join("")}
+    </fieldset>` : ""}
+    <ol class="queue ${draft ? "queue-edit" : ""}" aria-label="${duty.name}目前順序">
+      ${turns.map((turn, index) => renderTurn(turn, index, draft, tones)).join("")}
     </ol>
-    ${rotation.credits ? `<p class="debit">你還可抵扣 ${rotation.credits} 次</p>` : ""}
-    <button class="button primary complete" type="button" data-action="complete"
-      aria-label="${duty.name}，${mine ? duty.complete : duty.substitute}">
-      ${mine ? duty.complete : duty.substitute}
+    ${later.length ? `<details class="queue-details">
+      <summary>展開後面 ${later.length} 個班次</summary>
+      <ol class="queue" start="${visible + 1}">${later.map((turn, index) => renderTurn(turn, visible + index, null, tones)).join("")}</ol>
+    </details>` : ""}
+    ${draft ? `<div class="swap-controls">
+      ${hasPair ? '<label class="swap-consent"><input type="checkbox" name="agreed">已取得雙方同意</label>' : ""}
+      <div class="card-actions">
+        <button class="button secondary" type="button" data-action="cancel-swap">取消</button>
+        <button class="button primary" type="button" data-action="save-swap" ${editing || hasPair ? "" : "disabled"}>
+          ${editing ? "儲存班表" : "確認交換"}
+        </button>
+      </div>
+    </div>` : `<button class="button primary complete" type="button" data-action="complete"
+      aria-label="${duty.name}，${mine ? duty.complete : duty.early}">
+      ${mine ? duty.complete : duty.early}
     </button>
-    ${rotation.queue.length > 1 || dashboard.person.admin ? `<div class="card-actions">
-      ${rotation.queue.length > 1 ? '<button class="button secondary" type="button" data-action="swap">交換本輪順序</button>' : ""}
+    ${editableSwap || dashboard.person.admin ? `<div class="card-actions">
+      ${editableSwap ? '<button class="button secondary" type="button" data-action="swap">交換順序</button>' : ""}
       ${dashboard.person.admin ? '<button class="button ghost" type="button" data-action="order">預設順序</button>' : ""}
-    </div>` : ""}
+      ${dashboard.person.admin ? `<button class="button ghost" type="button" data-action="edit" aria-label="編輯${duty.name}班表">編輯班表</button>` : ""}
+    </div>` : ""}`}
   </article>`;
 }
 
 function describe(event) {
   const name = duties[event.duty].name;
+  if (event.type === "email") {
+    return `已寄出 Email 給 ${resident(event.to)}。<small>${name}第 ${event.round} 輪接班通知</small>`;
+  }
   const who = resident(event.actor);
   if (event.type === "swap") {
-    return `${who}交換了${name}的 ${resident(event.first)} 和 ${resident(event.second)}。`;
+    const skipped = event.replaySkipped ? "<small>這筆換班已無法套回原輪次，目前未套用。</small>" : "";
+    return `${who}交換了${name}第 ${event.round} 輪的 ${resident(event.first)} 和 ${resident(event.second)}。${skipped}`;
   }
   if (event.type === "order") {
     const order = ids => ids.map(resident).join("、");
     return `${who}調整了${name}的預設順序。<small>原順序 ${order(event.before)}<br>新順序 ${order(event.after)}</small>`;
   }
+  if (event.type === "reset" || event.type === "edit") {
+    return `${who}調整了${name}班表。`;
+  }
   const completed = event.substituted
-    ? `${who}代 ${resident(event.assigned)} 完成${name}，新增 1 次抵扣。`
-    : `${who}完成${name}。`;
+    ? `${who}代 ${resident(event.assigned)} 完成${name}第 ${event.round} 輪的班次，新增 1 次抵扣。`
+    : `${who}${event.early ? "提早" : ""}完成了${name}第 ${event.round} 輪的班次。`;
   const skips = event.skipped.map(skip =>
     `<small>${resident(skip.resident)}在第 ${skip.round} 輪抵扣 1 次，剩餘 ${skip.remaining} 次。</small>`
   ).join("");
   const statuses = {
     sent: "接班通知已寄出", pending: "接班通知待寄",
     sending: "接班通知寄送中", retry: "接班通知待重試", expired: "接班通知已逾期",
-    superseded: "值日生已更換，取消原通知", no_address: "接班人尚未設定信箱"
+    superseded: "排班已更新，取消原通知", no_address: "接班人尚未設定信箱"
   };
   const mail = event.notification;
   return `${completed}${skips}<small>${statuses[mail.status]} · ${resident(mail.to)}</small>`;
+}
+
+function renderEvent(event) {
+  const deleted = event.voided;
+  const description = describe(event);
+  return `<li data-event="${text(event._id)}"${deleted ? ' class="voided"' : ""}>
+    <time datetime="${text(event.at)}">${stamp.format(new Date(event.at))}</time>
+    <div class="history-text">${deleted ? `<del>${description}</del>` : description}
+      ${deleted ? `<small>由 ${resident(deleted.by)} 於 ${stamp.format(new Date(deleted.at))} 刪除並還原排班</small>` : ""}
+    </div>
+  </li>`;
 }
 
 function render() {
@@ -147,11 +227,13 @@ function render() {
     <section class="history" aria-labelledby="history-title">
       <div class="history-head">
         <h2 id="history-title">操作紀錄</h2>
-        <button class="button ghost" type="button" data-action="refresh">更新資料</button>
+        <div class="history-actions">
+          <button class="button ghost" type="button" data-action="refresh">更新資料</button>
+          ${dashboard.person.admin && dashboard.events.length
+            ? '<button class="button ghost danger-text" type="button" data-action="clear">清空紀錄</button>' : ""}
+        </div>
       </div>
-      ${dashboard.events.length ? `<ul class="history-list">${dashboard.events.map(event => `
-        <li><time datetime="${text(event.at)}">${stamp.format(new Date(event.at))}</time>
-          <div>${describe(event)}</div></li>`).join("")}</ul>`
+      ${dashboard.events.length ? `<ul class="history-list">${dashboard.events.map(renderEvent).join("")}</ul>`
         : '<p class="empty">目前還沒有操作紀錄。</p>'}
       ${dashboard.cursor ? '<button class="button ghost" type="button" data-action="more">載入更早的紀錄</button>' : ""}
     </section>`;
@@ -192,6 +274,7 @@ async function load({ command, cursor } = {}, trigger) {
     dashboard = cursor ? {
       ...dashboard, events: [...dashboard.events, ...data.events], cursor: data.cursor
     } : data;
+    swapDraft = undefined;
     render();
 
     if (command) {
@@ -201,9 +284,14 @@ async function load({ command, cursor } = {}, trigger) {
         sent: "已登記完成，接班通知已寄出。", retry: "已登記完成，接班通知會重試。",
         superseded: "已登記完成。值日生已更新。", no_address: "已登記完成。接班人尚未設定信箱。"
       };
-      updateMessage(command.type === "complete"
-        ? notifications[event?.notification?.status] ?? "已登記完成，接班通知待寄。"
-        : command.type === "swap" ? "已交換本輪順序。" : "已儲存，從下一輪生效。");
+      const messages = {
+        complete: notifications[event?.notification?.status] ?? "已登記完成，接班通知待寄。",
+        swap: "已交換本輪順序。",
+        order: "已儲存，從下一輪生效。",
+        edit: "已更新班表。",
+        clear: "已清空操作與寄信紀錄，班表已保留。"
+      };
+      updateMessage(messages[command.type]);
       (target ?? panel.querySelector(`[data-duty="${command.duty}"] [data-action="complete"]`))?.focus();
     }
     if (cursor) (panel.querySelector('[data-action="more"]') ?? panel.querySelector('[data-action="refresh"]'))?.focus();
@@ -214,6 +302,7 @@ async function load({ command, cursor } = {}, trigger) {
         const current = await apiRequest();
         if (version !== sessionVersion) return;
         dashboard = current;
+        swapDraft = undefined;
         render();
       } catch (refreshError) {
         if (version !== sessionVersion) return;
@@ -250,25 +339,21 @@ function options(ids, selected) {
 }
 
 function openEditor(type, duty) {
+  const clear = type === "clear";
   const rotation = dashboard.rotations[duty];
-  editorContext = { type, duty, revision: rotation.revision };
-  const room = duties[duty].name;
-  let controls;
-  let title;
-  if (type === "swap") {
-    title = `交換本輪順序 · ${room}`;
-    controls = `<label>第一位<select name="first">${options(rotation.queue, rotation.queue[0])}</select></label>
-      <label>第二位<select name="second">${options(rotation.queue, rotation.queue[1])}</select></label>
-      <label class="check"><input name="agreed" type="checkbox" required>已取得雙方同意</label>`;
-  } else {
-    title = `預設順序 · ${room}`;
-    controls = `<p class="subtle">從下一輪開始使用這個順序。</p>${rotation.order.map((id, index) => `
+  editorContext = clear
+    ? { type, revisions: Object.fromEntries(Object.entries(dashboard.rotations).map(([key, row]) => [key, row.revision])) }
+    : { type, duty, revision: rotation.revision };
+  const title = clear ? "清空所有紀錄" : `預設順序 · ${duties[duty].name}`;
+  const controls = clear
+    ? '<p>永久清空垃圾、清潔的操作紀錄和寄信紀錄。目前的輪次及 12 個班次的順序會保留。</p>'
+    : `<p class="subtle">將後面班次依預設順序排列。</p>${rotation.order.map((id, index) => `
       <label>第 ${index + 1} 位<select name="order">${options(rotation.order, id)}</select></label>`).join("")}`;
-  }
+  const confirm = clear ? "永久清空紀錄" : "確認";
   form.innerHTML = `<h2 id="editor-title">${title}</h2>${controls}
     <p class="subtle" role="alert" hidden></p><div class="form-actions">
       <button class="button secondary" type="button" data-action="close-editor">取消</button>
-      <button class="button primary" type="submit">確認</button>
+      <button class="button ${type === "order" ? "primary" : "danger"}" type="submit">${confirm}</button>
     </div>`;
   editor.showModal();
 }
@@ -277,21 +362,113 @@ form.addEventListener("submit", event => {
   event.preventDefault();
   if (!editorContext) return;
   const data = new FormData(form);
-  const { type } = editorContext;
-  const changes = type === "swap" ? {
-    first: data.get("first"), second: data.get("second"), agreed: data.has("agreed")
-  } : { order: data.getAll("order") };
-  const collision = type === "swap" ? changes.first === changes.second
-    : new Set(changes.order).size !== changes.order.length;
-  if (collision) {
+  const order = data.getAll("order");
+  if (new Set(order).size !== order.length) {
     const warning = form.querySelector("[role=alert]");
-    warning.textContent = type === "swap" ? "請選擇兩位不同的室友。" : "每位室友只能在順序中出現一次。";
+    warning.textContent = "每位室友只能在順序中出現一次。";
     warning.hidden = false;
     return;
   }
   editor.close();
-  load({ command: { ...editorContext, ...changes, id: crypto.randomUUID() } });
+  load({ command: {
+    ...editorContext, ...(editorContext.type === "order" && { order }), id: crypto.randomUUID()
+  } });
 });
+
+function redrawDraft(focusPosition) {
+  updateMessage();
+  render();
+  const card = panel.querySelector(`[data-duty="${swapDraft.duty}"]`);
+  (card.querySelector(swapDraft.second !== undefined ? ".swap-consent input" : `[data-slot="${focusPosition ?? ""}"]`)
+    ?? card.querySelector(".handle"))?.focus({ preventScroll: true });
+}
+
+function beginDraft(duty, kind) {
+  const rotation = dashboard.rotations[duty];
+  const slots = [...rotation.turns, ...rotation.later];
+  swapDraft = { kind, duty, revision: rotation.revision };
+  if (kind === "edit") {
+    swapDraft.positions = slots.map((_, index) => index);
+    swapDraft.rounds = startingRounds(slots);
+  }
+  redrawDraft(0);
+}
+
+function changePosition(first, second) {
+  if (first === second) return;
+  const { kind, duty, positions } = swapDraft;
+  if (kind === "edit") {
+    const target = positions.indexOf(second);
+    positions.splice(positions.indexOf(first), 1);
+    positions.splice(target, 0, first);
+    swapDraft.first = undefined;
+    redrawDraft(first);
+    return;
+  }
+  const rotation = dashboard.rotations[duty];
+  const slots = [...rotation.turns, ...rotation.later];
+  if (slots[first].round !== slots[second].round) {
+    updateMessage("請選擇同一輪的兩個班次。", undefined, true);
+    return;
+  }
+  Object.assign(swapDraft, { first, second });
+  redrawDraft(first);
+}
+
+panel.addEventListener("input", event => {
+  const { target } = event;
+  const id = target.dataset.roundFor;
+  if (swapDraft?.kind !== "edit" || !id) return;
+  swapDraft.rounds[id] = target.value;
+  const turns = listTurns(dashboard.rotations[swapDraft.duty], swapDraft);
+  const tones = roundsTone(turns);
+  for (const row of target.closest(".card").querySelectorAll("[data-turn-id]")) {
+    const turn = turns.find(item => item.position === Number(row.dataset.turnId));
+    const label = row.querySelector(".round-tag");
+    label.textContent = `第 ${turn.round} 輪`;
+    label.dataset.tone = tones.get(turn.round);
+  }
+});
+
+panel.addEventListener("pointerdown", event => {
+  const handle = event.target.closest(".handle");
+  if (!handle || !swapDraft || busy || event.button !== 0 || dragging) return;
+  dragging = {
+    pointer: event.pointerId, id: Number(handle.dataset.slot), x: event.clientX, y: event.clientY,
+    list: handle.closest(".queue"), moved: false
+  };
+  handle.setPointerCapture(event.pointerId);
+});
+
+function dragTarget(event) {
+  const row = document.elementFromPoint(event.clientX, event.clientY)?.closest("[data-turn-id]");
+  return dragging.list.contains(row) ? row : null;
+}
+
+panel.addEventListener("pointermove", event => {
+  if (event.pointerId !== dragging?.pointer) return;
+  if (!dragging.moved && Math.hypot(event.clientX - dragging.x, event.clientY - dragging.y) < 7) return;
+  dragging.moved = true;
+  const target = dragTarget(event);
+  dragging.list.querySelector(".drop-target")?.classList.remove("drop-target");
+  if (target && Number(target.dataset.turnId) !== dragging.id) target.classList.add("drop-target");
+});
+
+function finishDrag(event) {
+  if (event.pointerId !== dragging?.pointer) return;
+  const target = event.type === "pointerup" ? dragTarget(event) : null;
+  const { id, moved, list } = dragging;
+  dragging = undefined;
+  list.querySelector(".drop-target")?.classList.remove("drop-target");
+  if (!moved) return;
+  ignoreDragClickUntil = performance.now() + 300;
+  if (target && swapDraft && !busy) {
+    changePosition(id, Number(target.dataset.turnId));
+  }
+}
+
+panel.addEventListener("pointerup", finishDrag);
+panel.addEventListener("pointercancel", finishDrag);
 
 document.addEventListener("click", async event => {
   const button = event.target.closest("button[data-action]");
@@ -322,7 +499,58 @@ document.addEventListener("click", async event => {
       } }, button);
       break;
     case "swap":
+    case "edit":
+      if (!busy) beginDraft(duty, action);
+      break;
+    case "choose-slot": {
+      if (busy || !swapDraft || (event.detail > 0 && performance.now() < ignoreDragClickUntil)) break;
+      const position = Number(button.dataset.slot);
+      if (swapDraft.first !== undefined && swapDraft.second === undefined && swapDraft.first !== position) {
+        changePosition(swapDraft.first, position);
+      } else {
+        swapDraft.first = swapDraft.first === position ? undefined : position;
+        swapDraft.second = undefined;
+        redrawDraft(position);
+      }
+      break;
+    }
+    case "cancel-swap": {
+      if (busy) break;
+      const kind = swapDraft.kind;
+      swapDraft = undefined;
+      render();
+      panel.querySelector(`[data-duty="${duty}"] [data-action="${kind}"]`)?.focus();
+      break;
+    }
+    case "save-swap": {
+      if (busy || !swapDraft) break;
+      const { kind, duty, revision } = swapDraft;
+      const command = { type: kind, duty, revision, id: crypto.randomUUID() };
+      if (kind === "edit") {
+        const invalid = [...button.closest(".card").querySelectorAll("[data-round-for]")]
+          .find(input => !validRound(input.value));
+        if (invalid) {
+          updateMessage("請為每位室友填入有效的輪次。", undefined, true);
+          invalid.focus();
+          break;
+        }
+        command.positions = swapDraft.positions;
+        command.rounds = Object.fromEntries(Object.entries(swapDraft.rounds).map(([id, value]) => [id, Number(value)]));
+        load({ command }, button);
+        break;
+      }
+      if (swapDraft.second === undefined) break;
+      const checkbox = button.closest(".card").querySelector("[name=agreed]");
+      if (!checkbox?.checked) {
+        updateMessage("請先確認雙方已同意交換。", undefined, true);
+        checkbox?.focus();
+        break;
+      }
+      load({ command: { ...command, first: swapDraft.first, second: swapDraft.second, agreed: true } }, button);
+      break;
+    }
     case "order":
+    case "clear":
       if (!busy) openEditor(action, duty);
       break;
     case "refresh":

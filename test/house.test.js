@@ -42,7 +42,7 @@ test("a resident without a confirmed address stays next without sending mail", a
   const send = t.mock.method(globalThis, "fetch");
   const mark = t.mock.fn(async () => {});
   const db = {
-    rotations: { findOne: async () => ({ round: 1, queue: ["b", "c", "d"] }) },
+    rotations: { findOne: async () => ({ slots: [{ id: "b", round: 1 }] }) },
     log: {
       findOneAndUpdate: async () => ({ duty: "trash", notification: { to: "b", round: 1 } }),
       updateOne: mark
@@ -54,4 +54,34 @@ test("a resident without a confirmed address stays next without sending mail", a
   });
   assert.equal(send.mock.callCount(), 0);
   assert.equal(mark.mock.calls[0].arguments[1].$set["notification.status"], "no_address");
+});
+
+test("a sent handoff email lists the recipient's round and adds a separate audit entry", async t => {
+  process.env.MAILER_URL = "https://script.google.com/macros/s/test/exec";
+  process.env.MAILER_SECRET = "local-test";
+  const send = t.mock.method(globalThis, "fetch", async () => Response.json({ ok: true }));
+  const mark = t.mock.fn(async () => ({ matchedCount: 1 }));
+  const db = {
+    client: { withSession: callback => callback({ withTransaction: work => work() }) },
+    rotations: { findOne: async () => ({ slots: [{ id: "b", round: 5 }] }) },
+    log: {
+      findOneAndUpdate: async () => ({ duty: "trash", actor: "a", notification: { to: "b", round: 5 } }),
+      findOne: async () => ({ _id: "a:test" }),
+      updateOne: mark
+    }
+  };
+  await deliver(db, "a:test", {
+    residents: [{ id: "b", name: "小岑", email: "next@example.test" }],
+    appUrl: new URL("https://forest.example")
+  });
+  const mail = JSON.parse(send.mock.calls[0].arguments[1].body);
+  assert.match(mail.subject, /垃圾輪值第 5 輪/);
+  assert.match(mail.body, /垃圾輪值第 5 輪/);
+  assert.equal(mark.mock.calls[0].arguments[1].$set["notification.status"], "sent");
+  assert.equal(mark.mock.calls[1].arguments[0]._id, "a:test:mail");
+  const audit = mark.mock.calls[1].arguments[1].$setOnInsert;
+  assert.equal(audit.type, "email");
+  assert.equal(audit.to, "b");
+  assert.equal(audit.round, 5);
+  assert.equal(mark.mock.calls[1].arguments[2].upsert, true);
 });

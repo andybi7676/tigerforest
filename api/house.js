@@ -26,9 +26,12 @@ export default async function handler(req, res) {
         throw new AppError(415, "請提供 JSON 格式的操作內容。");
       }
       const command = req.body;
-      if (!command || !Object.hasOwn(duties, command.duty) || typeof command.id !== "string"
+      const validRevision = value => Number.isSafeInteger(value) && value >= 0;
+      if (!command || typeof command.id !== "string"
           || !/^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(command.id)
-          || !Number.isSafeInteger(command.revision) || command.revision < 0) {
+          || (command.type === "clear"
+            ? !Object.keys(duties).every(duty => validRevision(command.revisions?.[duty]))
+            : !Object.hasOwn(duties, command.duty) || !validRevision(command.revision))) {
         throw new AppError(400, "操作內容無效。");
       }
       const stamp = await perform(database, command, actor, residents);
@@ -37,7 +40,7 @@ export default async function handler(req, res) {
     let before;
     if (req.method === "GET" && req.query?.before !== undefined) {
       const cursor = typeof req.query.before === "string" && req.query.before.match(
-        /^(\d{1,14})\.([a-z][a-z0-9-]{0,39}:[\da-f-]{36})$/i
+        /^(\d{1,14})\.([a-z][a-z0-9-]{0,39}:[\da-f-]{36}(?::mail)?)$/i
       );
       if (!cursor) throw new AppError(400, "紀錄頁碼無效。");
       before = { at: new Date(Number(cursor[1])), id: cursor[2] };

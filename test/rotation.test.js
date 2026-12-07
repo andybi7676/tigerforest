@@ -1,81 +1,87 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { newRotation, publicRotation, updateRotation } from "../docs/rotation.js";
+import { newRotation, publicRotation, scheduledRotation, startingRounds, updateRotation } from "../docs/rotation.js";
 
 const people = ["a", "b", "c", "d"];
 const resident = id => ({ id, admin: false });
-const admin = { id: "b", admin: true };
+const admin = { id: "a", admin: true };
 const act = (rotation, type, actor, extra) => updateRotation(rotation, {
   type, duty: "trash", revision: rotation.revision, ...extra
 }, actor, people);
 
-test("self completion advances without earning credit; stale revision is rejected", () => {
+test("the first four slots are shown by default and the next eight stay in the schedule", () => {
   const initial = newRotation(people);
-  const { rotation, event } = act(initial, "complete", resident("a"));
-  assert.deepEqual(rotation.queue, ["b", "c", "d"]);
-  assert.equal(event.assigned, "a");
-  assert.equal(event.notification.to, "b");
-  assert.equal(event.substituted, false);
-  assert.deepEqual(rotation.credits, {});
-  assert.equal(initial.queue[0], "a");
-  assert.throws(() => act(rotation, "complete", resident("a"), { revision: initial.revision }), { status: 409 });
+  const fifth = { ...initial, slots: initial.slots.map(slot => ({ ...slot, round: slot.round + 4 })) };
+  const first = act(fifth, "complete", admin);
+  assert.equal(first.event.assigned, "a");
+  assert.equal(first.event.round, 5);
+  assert.deepEqual(first.event.notification, { to: "b", round: 5, status: "pending" });
+  const view = publicRotation(first.rotation, "a", false);
+  assert.deepEqual(view.turns, [{ id: "b", round: 5 }, { id: "c", round: 5 },
+    { id: "d", round: 5 }, { id: "a", round: 6 }]);
+  assert.equal(view.later.length, 8);
+
+  const early = act(first.rotation, "complete", admin);
+  assert.equal(early.event.early, true);
+  assert.equal(early.event.round, 6);
+  assert.equal(early.event.notification.to, "b");
+  assert.equal(early.event.notification.round, 5);
+  const upcoming = publicRotation(early.rotation, "a", false);
+  assert.deepEqual(upcoming.turns, [{ id: "b", round: 5 }, { id: "c", round: 5 },
+    { id: "d", round: 5 }, { id: "b", round: 6 }]);
+  assert.deepEqual(upcoming.later.find(slot => slot.id === "a"), { id: "a", round: 7 });
+  assert.equal(early.rotation.slots.length, 12);
 });
 
-test("ten consecutive substitutions earn and consume exactly ten credits", () => {
+test("repeated early completion affects only the actor and keeps twelve slots", () => {
   let rotation = newRotation(people);
-  const separateCleaning = newRotation([...people].reverse());
-  let used = 0;
-  for (let index = 0; index < 10; index += 1) {
+  for (let round = 1; round <= 10; round += 1) {
     const result = act(rotation, "complete", resident("b"));
-    assert.equal(result.event.substituted, true);
-    assert.notEqual(result.event.notification.to, "b");
-    used += result.event.skipped.filter(skip => skip.resident === "b").length;
+    assert.equal(result.event.round, round);
+    assert.equal(result.event.notification.to, "a");
+    assert.equal(result.event.notification.round, 1);
     rotation = result.rotation;
   }
-  assert.equal(rotation.credits.b + used, 10);
-  while (rotation.queue[0] !== "b") {
-    const result = act(rotation, "complete", resident(rotation.queue[0]));
-    used += result.event.skipped.filter(skip => skip.resident === "b").length;
-    rotation = result.rotation;
-  }
-  assert.equal(used, 10);
-  assert.equal(rotation.credits.b, 0);
-  assert.deepEqual(separateCleaning, newRotation(["d", "c", "b", "a"]));
+  assert.deepEqual(startingRounds(rotation.slots), { a: 1, c: 1, d: 1, b: 11 });
+  assert.equal(rotation.slots.length, 12);
+  assert.deepEqual(rotation.slots.filter(slot => slot.id === "b").map(slot => slot.round), [11, 12, 13]);
 });
 
-test("current-round swaps preserve the default and the admin order starts next round", () => {
-  const first = newRotation(people);
-  const { rotation: swapped } = act(first, "swap", resident("c"), { first: "a", second: "d", agreed: true });
-  assert.deepEqual(swapped.queue, ["d", "b", "c", "a"]);
-  assert.deepEqual(swapped.order, people);
-  assert.throws(() => act(swapped, "order", resident("a"), { order: ["c", "a", "b", "d"] }), { status: 403 });
-  assert.throws(() => act(swapped, "swap", resident("a"), { first: "a", second: "c" }), { status: 400 });
-  const { rotation: changed } = act(swapped, "order", admin, { order: ["c", "a", "b", "d"] });
-  assert.deepEqual(changed.queue, swapped.queue);
-  let rotation = changed;
-  for (const id of changed.queue) {
-    ({ rotation } = act(rotation, "complete", resident(id)));
-  }
-  assert.equal(rotation.round, 2);
-  assert.deepEqual(rotation.queue, ["c", "a", "b", "d"]);
+test("same-round swaps work within the expanded slots without changing current rounds", () => {
+  const initial = newRotation(people);
+  const swapped = act(initial, "swap", resident("c"), { first: 8, second: 11, agreed: true }).rotation;
+  assert.deepEqual(swapped.slots.slice(0, 4), initial.slots.slice(0, 4));
+  assert.deepEqual(swapped.slots[8], { id: "d", round: 3 });
+  assert.deepEqual(swapped.slots[11], { id: "a", round: 3 });
+  assert.deepEqual(startingRounds(swapped.slots), startingRounds(initial.slots));
+  assert.throws(() => act(initial, "swap", admin, { first: 0, second: 7, agreed: true }), { status: 400 });
+  assert.throws(() => act(initial, "swap", admin, { first: 0, second: 1 }), { status: 400 });
+  assert.throws(() => act(swapped, "complete", admin, { revision: 0 }), { status: 409 });
 });
 
-test("the displayed next person accounts for carry-over credits at the end of a round", () => {
-  const existing = { ...newRotation(people), queue: ["d"], credits: { a: 1, b: 2 } };
-  const view = publicRotation(existing, "b", false);
-  assert.equal(view.next, "c");
-  assert.equal(view.credits, 2);
-  assert.equal(Object.hasOwn(view, "order"), false);
-  const result = act(existing, "complete", resident("d"));
-  assert.equal(result.event.notification.to, view.next);
-  assert.equal(result.event.notification.round, 2);
-  assert.deepEqual(result.rotation.credits, { a: 0, b: 1 });
+test("an administrator can reorder twelve slots and edit each person's rounds", () => {
+  const initial = newRotation(people);
+  const changes = { positions: [9, 11, 0, 2, 3, 4, 5, 6, 7, 8, 1, 10], rounds: { a: 6, b: 5, c: 7, d: 4 } };
+  assert.throws(() => act(initial, "edit", resident("b"), changes), { status: 403 });
+  assert.throws(() => act(initial, "edit", admin, { ...changes, positions: [0, 0] }), { status: 400 });
+  assert.throws(() => act(initial, "edit", admin, { ...changes, rounds: { ...changes.rounds, c: -1 } }), { status: 400 });
+  const edited = act(initial, "edit", admin, changes).rotation;
+  assert.deepEqual(edited.slots.slice(0, 4), [{ id: "b", round: 5 }, { id: "d", round: 4 },
+    { id: "a", round: 6 }, { id: "c", round: 7 }]);
+  assert.deepEqual(edited.slots.filter(slot => slot.id === "b").map(slot => slot.round), [5, 6, 7]);
 });
 
-test("an entire round covered by credits is skipped until a real turn is reached", () => {
-  const existing = { ...newRotation(people), queue: ["d"], credits: { a: 1, b: 2, c: 1, d: 1 } };
-  const result = act(existing, "complete", resident("d"));
-  assert.equal(result.rotation.round, 3);
-  assert.equal(result.rotation.queue[0], "a");
-  assert.equal(result.event.skipped.length, 4);
+test("legacy rounds, skipped turns and completed future rounds migrate to ordered slots", () => {
+  const source = { round: 5, revision: 26, order: people, queue: ["b", "c", "d"],
+    credits: { a: 1 }, futureCompleted: { b: [6] } };
+  const migrated = scheduledRotation(source);
+  assert.equal(migrated.slots.length, 12);
+  assert.deepEqual(migrated.slots.slice(0, 3), [
+    { id: "b", round: 5 }, { id: "c", round: 5 }, { id: "d", round: 5 }
+  ]);
+  assert.equal(startingRounds(migrated.slots).a, 7);
+  assert.deepEqual(migrated.slots.filter(slot => slot.id === "b").map(slot => slot.round), [5, 7, 8]);
+  assert.deepEqual(act(migrated, "complete", resident("b")).rotation.slots.filter(slot => slot.id === "b")
+    .map(slot => slot.round), [7, 8, 9]);
+  assert.equal(migrated.revision, 26);
 });
