@@ -4,7 +4,7 @@
 
 ## 本機試用
 
-用 Node.js 22 跑 `npm run check` 檢查輪值邏輯。用 `npm run preview` 啟動靜態網站，開啟 [示範模式](http://localhost:8080/?demo=1)。示範只使用這個瀏覽器內的假資料和通知。
+用 Node.js 22 跑 `npm run check` 檢查輪值邏輯與登入權限。用 `npm run preview` 啟動靜態網站，開啟 [本機登入頁](http://localhost:8080/)。登入與輪值需要 Firebase 和後端允許本機網址。
 
 ## 部署正式站
 

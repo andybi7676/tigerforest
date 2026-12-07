@@ -1,6 +1,7 @@
 node_modules/
 .vercel/
 /local/
+/layout-preview.html
 .env*
 !.env.example
 .vercel

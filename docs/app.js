@@ -8,13 +8,12 @@ const message = document.querySelector("#message");
 const retry = document.querySelector("#retry");
 const editor = document.querySelector("#editor");
 const form = document.querySelector("#editor-form");
-const demo = new URLSearchParams(location.search).get("demo") === "1";
 const zone = "Asia/Taipei";
 const stamp = new Intl.DateTimeFormat("zh-TW", { timeZone: zone, dateStyle: "short", timeStyle: "short" });
 const dateOnly = new Intl.DateTimeFormat("en-CA", { timeZone: zone, dateStyle: "short" });
 const monthDay = new Intl.DateTimeFormat("zh-TW", { timeZone: "UTC", month: "numeric", day: "numeric" });
 const escapes = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
-let session, request, dashboard, busy = false, sessionVersion = 0, editorContext;
+let session, dashboard, busy = false, sessionVersion = 0, editorContext, loginIssue = "";
 
 function text(value) {
   return String(value ?? "").replace(/[&<>"']/g, character => escapes[character]);
@@ -53,13 +52,32 @@ function showLogin(status = "", canSignIn = true) {
   account.replaceChildren();
   panel.setAttribute("aria-busy", "false");
   panel.innerHTML = `
-    ${hero("Tiger Forest", "合租處輪值板")}
     <section class="login" aria-labelledby="login-title">
-      <h2 id="login-title">室友登入</h2>
-      <p>${text(status || "使用合租處登記的 Google 帳號。")}</p>
+      <h1 id="login-title">室友登入</h1>
+      <p role="status">${text(status || "使用已登記的 Google 帳號。")}</p>
       ${canSignIn ? '<button class="button primary" type="button" data-action="sign-in">使用 Google 登入</button>'
-        : '<a class="button secondary" href="?demo=1">試用示範</a>'}
+        : ""}
     </section>`;
+}
+
+function clearDashboard() {
+  dashboard = undefined;
+  editorContext = undefined;
+  if (editor.open) editor.close();
+  form.replaceChildren();
+  updateMessage();
+}
+
+async function rejectSession(status) {
+  const version = sessionVersion;
+  loginIssue = status;
+  clearDashboard();
+  showLogin(status, false);
+  await session.signOut().catch(() => {});
+  if (version === sessionVersion) {
+    showLogin(status);
+    loginIssue = "";
+  }
 }
 
 function renderCard(key, duty) {
@@ -111,7 +129,7 @@ function describe(event) {
     `<small>${resident(skip.resident)}在第 ${skip.round} 輪抵扣 1 次，剩餘 ${skip.remaining} 次。</small>`
   ).join("");
   const statuses = {
-    demo: "示意通知", sent: "接班通知已寄出", pending: "接班通知待寄",
+    sent: "接班通知已寄出", pending: "接班通知待寄",
     sending: "接班通知寄送中", retry: "接班通知待重試", expired: "接班通知已逾期",
     superseded: "值日生已更換，取消原通知", no_address: "接班人尚未設定信箱"
   };
@@ -122,10 +140,8 @@ function describe(event) {
 function render() {
   panel.setAttribute("aria-busy", String(busy));
   account.innerHTML = `<span class="account-name">${resident(dashboard.person.id)}${dashboard.person.admin ? " · 管理員" : ""}</span>
-    ${demo ? '<a class="button ghost" href="./">離開示範</a>'
-      : '<button class="button ghost" type="button" data-action="sign-out">登出</button>'}`;
+    <button class="button ghost" type="button" data-action="sign-out">登出</button>`;
   panel.innerHTML = `
-    ${demo ? '<p class="demo-bar">示範模式 · 使用本機資料</p>' : ""}
     ${hero("本週輪值", thisWeek())}
     <div class="board">${Object.entries(duties).map(([key, duty]) => renderCard(key, duty)).join("")}</div>
     <section class="history" aria-labelledby="history-title">
@@ -171,7 +187,7 @@ async function load({ command, cursor } = {}, trigger) {
   updateMessage();
 
   try {
-    const data = await request({ command, cursor });
+    const data = await apiRequest({ command, cursor });
     if (version !== sessionVersion) return;
     dashboard = cursor ? {
       ...dashboard, events: [...dashboard.events, ...data.events], cursor: data.cursor
@@ -182,7 +198,7 @@ async function load({ command, cursor } = {}, trigger) {
       const target = panel.querySelector(`[data-duty="${command.duty}"] [data-action="${command.type}"]`);
       const event = dashboard.events.find(item => item._id.endsWith(command.id));
       const notifications = {
-        demo: "已登記完成。", sent: "已登記完成，接班通知已寄出。", retry: "已登記完成，接班通知會重試。",
+        sent: "已登記完成，接班通知已寄出。", retry: "已登記完成，接班通知會重試。",
         superseded: "已登記完成。值日生已更新。", no_address: "已登記完成。接班人尚未設定信箱。"
       };
       updateMessage(command.type === "complete"
@@ -195,21 +211,24 @@ async function load({ command, cursor } = {}, trigger) {
     if (version !== sessionVersion) return;
     if (error.status === 409) {
       try {
-        const current = await request();
+        const current = await apiRequest();
         if (version !== sessionVersion) return;
         dashboard = current;
         render();
       } catch (refreshError) {
-        updateMessage("排班剛更新。請重新整理後再操作。", () => load(), true);
+        if (version !== sessionVersion) return;
+        if (refreshError.status === 401 || refreshError.status === 403) {
+          await rejectSession(refreshError.message);
+        } else {
+          updateMessage("排班剛更新。請重新整理後再操作。", () => load(), true);
+        }
         return;
       }
       updateMessage(error.message, undefined, true);
     } else if (error.status === 403 || error.status === 401) {
-      dashboard = undefined;
-      showLogin(error.message);
-      account.innerHTML = '<button class="button ghost" type="button" data-action="sign-out">登出</button>';
+      await rejectSession(error.message);
     } else {
-      if (!dashboard && !demo) showLogin("暫時無法開啟輪值板。");
+      if (!dashboard) showLogin("暫時無法開啟輪值板。");
       const retryable = !error.status || error.status >= 500;
       updateMessage(
         error instanceof AppError ? error.message : "暫時無法連線，請稍後再試。",
@@ -256,6 +275,7 @@ function openEditor(type, duty) {
 
 form.addEventListener("submit", event => {
   event.preventDefault();
+  if (!editorContext) return;
   const data = new FormData(form);
   const { type } = editorContext;
   const changes = type === "swap" ? {
@@ -314,21 +334,32 @@ document.addEventListener("click", async event => {
   }
 });
 
-if (demo) {
-  ({ demoRequest: request } = await import("./demo.js"));
-  await load();
-} else if (config.apiBase && config.firebase.apiKey) {
+window.addEventListener("pagehide", event => {
+  if (!event.persisted) return;
+  sessionVersion += 1;
+  busy = false;
+  clearDashboard();
+  showLogin("正在驗證登入…", false);
+});
+
+window.addEventListener("pageshow", event => {
+  if (event.persisted && session) load();
+});
+
+if (config.apiBase && config.firebase.apiKey) {
   try {
     const { connectAuth } = await import("./auth.js");
-    request = apiRequest;
     session = connectAuth(config, user => {
       sessionVersion += 1;
       busy = false;
-      dashboard = undefined;
-      if (editor.open) editor.close();
-      updateMessage();
-      if (user) load();
-      else showLogin();
+      clearDashboard();
+      if (user) {
+        showLogin("正在驗證登入…", false);
+        load();
+      } else {
+        showLogin(loginIssue);
+        loginIssue = "";
+      }
     });
   } catch (error) {
     showLogin("登入服務暫時無法使用，請稍後再試。", false);

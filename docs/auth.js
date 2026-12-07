@@ -5,9 +5,11 @@ import {
 
 export function connectAuth(config, onChange) {
   const auth = getAuth(initializeApp(config.firebase));
+  const provider = new GoogleAuthProvider();
+  provider.setCustomParameters({ prompt: "select_account" });
   onAuthStateChanged(auth, onChange);
   return {
-    signIn: () => signInWithPopup(auth, new GoogleAuthProvider()),
+    signIn: () => signInWithPopup(auth, provider),
     signOut: () => signOut(auth),
     token: () => auth.currentUser?.getIdToken()
   };
