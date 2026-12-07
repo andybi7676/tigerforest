@@ -113,7 +113,7 @@ function describe(event) {
   const statuses = {
     demo: "示意通知", sent: "接班通知已寄出", pending: "接班通知待寄",
     sending: "接班通知寄送中", retry: "接班通知待重試", expired: "接班通知已逾期",
-    superseded: "值日生已更換，取消原通知"
+    superseded: "值日生已更換，取消原通知", no_address: "接班人尚未設定信箱"
   };
   const mail = event.notification;
   return `${completed}${skips}<small>${statuses[mail.status]} · ${resident(mail.to)}</small>`;
@@ -183,7 +183,7 @@ async function load({ command, cursor } = {}, trigger) {
       const event = dashboard.events.find(item => item._id.endsWith(command.id));
       const notifications = {
         demo: "已登記完成。", sent: "已登記完成，接班通知已寄出。", retry: "已登記完成，接班通知會重試。",
-        superseded: "已登記完成。值日生已更新。"
+        superseded: "已登記完成。值日生已更新。", no_address: "已登記完成。接班人尚未設定信箱。"
       };
       updateMessage(command.type === "complete"
         ? notifications[event?.notification?.status] ?? "已登記完成，接班通知待寄。"
